@@ -3,12 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OBDII Dashboard</title>
+    <title>OBDium</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script type="module" src="scripts/events.js"></script>
     <script type="module" src="scripts/settings.js"></script>
     <script type="module" src="scripts/main.js"></script>
     <script type="module" src="scripts/features.js"></script>
+    <script type="module" src="scripts/i18n.js"></script>
+    <script type="module" src="scripts/bluetooth.js"></script>
+    <script type="module" src="scripts/ai/chat.js"></script>
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="layout.css" />
     <link rel="stylesheet" href="scrollbar.css" />
@@ -19,9 +22,12 @@
     <link rel="stylesheet" href="components/sidebar.css" />
     <link rel="stylesheet" href="components/vin.css" />
     <link rel="stylesheet" href="components/buttons.css" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="components/explain.css" />
+    <link rel="stylesheet" href="components/ai.css" />
 
     <link
-      href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&family=Vazirmatn:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
   </head>
@@ -66,6 +72,13 @@
     </div>
 
     <div class="sidebar">
+      <div class="brand-mark" title="OBDium">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3.34 19a10 10 0 1 1 17.32 0" />
+          <path d="m12 14 4-4" />
+          <circle cx="12" cy="14" r="1.2" fill="currentColor" />
+        </svg>
+      </div>
       <button
         class="sidebar-button"
         data-tooltip="CONNECT"
@@ -268,6 +281,27 @@
       </button>
       <button
         class="sidebar-button"
+        data-tooltip="AI MECHANIC"
+        data-screen="ai-assistant"
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="28"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="sidebar-button-img"
+        >
+          <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+          <path d="M20 3v4" />
+          <path d="M22 5h-4" />
+        </svg>
+      </button>
+      <button
+        class="sidebar-button"
         data-tooltip="SETTINGS"
         data-screen="settings"
       >
@@ -315,7 +349,7 @@
       </div>
 
       <div id="connect-settings" class="screen" style="display: none">
-        <div id="connect-header" class="screen-label">CONNECTION SETTINGS</div>
+        <div id="connect-header" class="screen-label">Connection</div>
 
         <div class="connection-details" id="connection-details">
           NO CONNECTION ESTABLISHED
@@ -414,82 +448,107 @@
           </svg>
           DISCOVER AND CHOOSE SERIAL PORT AND THEN CLICK 'CONNECT'
         </div>
+
+        <!-- Bluetooth ELM327 adapters (scripts/bluetooth.js) -->
+        <div class="bt-panel" id="bt-panel">
+          <div class="bt-head">
+            <div class="bt-title">
+              <span class="bt-logo">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7 10 10-5 5V2l5 5L7 17" /></svg>
+              </span>
+              <div>
+                <h3>Bluetooth adapter</h3>
+                <p>Connect a wireless ELM327 instead of a USB cable</p>
+              </div>
+              <span class="bt-chip" id="bt-radio">Checking…</span>
+            </div>
+            <div class="bt-actions">
+              <button class="btn" id="bt-power" hidden>Turn Bluetooth on</button>
+              <button class="btn primary" id="bt-search">Search for adapters</button>
+            </div>
+          </div>
+
+          <ol class="bt-steps">
+            <li><b>1</b> Plug the adapter into the car's OBD port and turn the ignition on</li>
+            <li><b>2</b> Search, then pair it (PIN 1234 or 0000 is tried for you)</li>
+            <li><b>3</b> Press <em>Use this adapter</em>, then Connect</li>
+          </ol>
+
+          <div class="bt-progress" id="bt-progress" hidden>
+            <span class="bt-radar"><i></i><i></i></span>
+            <span id="bt-progress-text">Searching nearby…</span>
+          </div>
+
+          <div class="bt-list" id="bt-list"></div>
+
+          <div class="bt-foot">
+            <label class="bt-showall">
+              <input type="checkbox" id="bt-show-all" />
+              <span id="bt-show-all-label">Show other Bluetooth devices</span>
+            </label>
+            <div class="bt-message" id="bt-message" hidden></div>
+          </div>
+        </div>
       </div>
 
       <div id="dashboard" class="screen" style="display: flex">
-        <div id="dashboard-header" class="screen-label">OBD OVERVIEW</div>
-        <div class="connection-details">MONITOR REAL-TIME VEHICLE OBD VALUES</div>
+        <div id="dashboard-header" class="screen-label">Live Overview</div>
+        <div class="connection-details">Real-time sensor data streamed from your vehicle</div>
         <div class="button-row" style="margin-bottom: 20px">
           <div
             class="btn"
             id="obd-pause"
-            style="background-color: #1f1f1f; width: 105px; margin-top: -5px"
           >
             PAUSE
           </div>
           <div
             class="btn"
             id="obd-clear"
-            style="background-color: #1f1f1f; width: 105px; margin-top: -5px"
           >
             CLEAR
           </div>
+          <div class="btn primary ai-launch" id="ai-health-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+            <span>AI health check</span>
+          </div>
         </div>
 
-        <div class="grid" id="dashboard-cards" style="display: grid"></div>
+        <div class="dash-groups" id="dashboard-cards"></div>
       </div>
 
       <div id="view-dtcs" class="screen" style="display: none">
-        <div id="dtc-header" class="screen-label">DIAGNOSTIC TROUBLE CODES</div>
-        <div class="connection-details">VIEW DETAILED DTC CODES, CLEAR CODES, OR EXPORT TO FILE</div>
-        <div class="button-row">
-          <div
-            class="btn"
-            id="dtc-scan-button"
-            style="background-color: #1f1f1f; width: 105px; margin-top: -5px"
-          >
-            SCAN
+        <div id="dtc-header" class="screen-label">Diagnostic Trouble Codes</div>
+        <div class="connection-details">Scan, understand and clear the codes stored by your vehicle</div>
+        <div class="dtc-toolbar">
+          <div class="btn primary" id="dtc-scan-button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>
+            <span>Scan</span>
           </div>
-          <div
-            class="btn"
-            id="dtc-clear-button"
-            style="
-              background-color: #1f1f1f;
-              width: 105px;
-              margin-top: -5px;
-              position: relative;
-              overflow: hidden;
-            "
-          >
-            <span style="z-index: 5">CLEAR</span>
+          <div class="btn danger" id="dtc-clear-button" title="Hold to clear codes">
+            <span style="z-index: 5">Hold to clear</span>
             <div class="btn-hold-fill" id="btn-hold-fill"></div>
           </div>
-          <div
-            class="btn"
-            id="dtc-log-file"
-            style="background-color: #1f1f1f; width: 105px; margin-top: -5px"
-          >
-           EXPORT 
+          <div class="btn" id="dtc-log-file">Export</div>
+          <div class="btn ai-launch" id="dtc-ai-button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+            <span>Ask AI about these codes</span>
           </div>
+          <div class="spacer"></div>
+          <span class="count-pill" id="dtc-count">0 codes</span>
         </div>
 
-        <div
-          id="dtc-list"
-          class="info-row-scroll"
-          style="margin-top: 10px"
-        ></div>
+        <div id="dtc-list" class="info-row-scroll"></div>
       </div>
 
       <!-- <div id="tests" class="screen" style="display: none"></div> -->
 
       <div id="edit" class="screen" style="display: none">
-        <div id="pid-list-header" class="screen-label">VIEW PIDS (0)</div>
-        <div class="connection-details">ADD & VIEW SUPPORTED PIDS TO 'OBD OVERVIEW'</div>
+        <div id="pid-list-header" class="screen-label">Parameters (0)</div>
+        <div class="connection-details">Browse supported PIDs or add your own to the live overview</div>
         <div class="button-row" style="margin-bottom: 20px">
           <div
             class="btn"
             id="pid-add"
-            style="background-color: #1f1f1f; width: 105px; margin-top: -5px"
           >
             ADD PID
           </div>
@@ -503,21 +562,19 @@
 
       <div id="readiness-tests" class="screen" style="display: none">
         <div id="readiness-tests-header" class="screen-label">
-          I/M READINESS TESTS
+          I/M Readiness
         </div>
-        <div class="connection-details">VIEW STATUS OF INSPECTION/MAINTENANCE TESTS</div>
+        <div class="connection-details">Emission-monitor status for inspection & maintenance</div>
         <div class="button-row">
           <button
             id="readiness-test-refresh"
             class="btn"
-            style="background-color: #1f1f1f; width: 105px; margin-top: -5px"
           >
             REFRESH
           </button>
           <button
             id="readiness-test-export"
             class="btn"
-            style="background-color: #1f1f1f; width: 105px; margin-top: -5px"
           >
             EXPORT
           </button>
@@ -530,8 +587,8 @@
       </div>
 
       <div id="graphs" class="screen" style="display: none">
-        <div id="graphs-header" class="screen-label">GRAPHS</div>
-        <div class="connection-details">VISUALIZE VARIOUS OBD DATA OVER TIME</div>
+        <div id="graphs-header" class="screen-label">Graphs</div>
+        <div class="connection-details">Plot any parameter over time</div>
 
         <div class="graphs" style="padding-right: 10px">
           <div
@@ -759,21 +816,19 @@
       </div>
 
       <div id="vin" class="screen" style="display: none">
-        <div id="vin-decoding-header" class="screen-label">VIN DECODING</div>
-        <div class="connection-details">INPUT VIN TO RETRIEVE SPECIFIC VEHICLE DETAILS</div>
+        <div id="vin-decoding-header" class="screen-label">VIN Decoder</div>
+        <div class="connection-details">Enter a 17-character VIN to retrieve vehicle specifications</div>
         <div class="button-row" style="margin-bottom: 20px">
           <button
             id="vin-export"
             disabled
             class="btn"
-            style="background-color: #1f1f1f; width: 140px; margin-top: -5px"
           >
             EXPORT
           </button>
           <button
             id="vin-decode-start"
             class="btn"
-            style="background-color: #1f1f1f; width: 140px; margin-top: -5px"
           >
             DECODE
           </button>
@@ -783,8 +838,8 @@
       </div>
 
       <div id="terminal" class="screen" style="display: none">
-        <div class="screen-label">TERMINAL</div>
-        <div class="connection-details">SEND COMMANDS VIA ELM</div>
+        <div class="screen-label">Terminal</div>
+        <div class="connection-details">Send raw AT / OBD commands to the ELM327 adapter</div>
         <div class="terminal-output" id="terminal-output"></div>
         <input
           type="text"
@@ -794,9 +849,32 @@
         />
       </div>
 
+      <div id="ai-assistant" class="screen" style="display: none">
+        <div class="ai-top">
+          <div>
+            <div id="ai-header" class="screen-label">AI Mechanic</div>
+            <div id="ai-sub" class="connection-details">Ask anything about your car.</div>
+          </div>
+          <div class="ai-status st-unknown" id="ai-status"><i></i><span></span></div>
+        </div>
+        <div class="ai-toolbar">
+          <div class="ai-chips" id="ai-chips"></div>
+          <div class="spacer"></div>
+          <label class="ai-toggle"><input type="checkbox" id="ai-use-data" checked /><span id="ai-use-data-label">Use my car's data</span></label>
+          <button type="button" class="btn" id="ai-new">New chat</button>
+        </div>
+        <div class="ai-log" id="ai-log" aria-live="polite"></div>
+        <form class="ai-form" id="ai-form">
+          <textarea id="ai-text" rows="1" autocomplete="off"></textarea>
+          <button type="button" class="btn" id="ai-stop" style="display: none">Stop</button>
+          <button type="submit" class="btn primary" id="ai-send">Ask</button>
+        </form>
+        <div class="ai-disclaimer" id="ai-disclaimer"></div>
+      </div>
+
       <div id="settings" class="screen" style="display: none">
-        <div id="settings-header" class="screen-label">PREFERENCES</div>
-        <div class="connection-details">CONFIGURE SAVED SETTINGS, OPTIONS, AND PREFERENCES</div>
+        <div id="settings-header" class="screen-label">Preferences</div>
+        <div class="connection-details">Logging, diagnostics, privacy and units</div>
 
         <div style="display: flex">
           <div>
@@ -1017,10 +1095,11 @@
           datasets: [
             {
               data: [],
-              borderColor: "#f7f3ff",
-              borderWidth: 2,
-              fill: false,
-              tension: 0.1,
+              borderColor: "#5b8cff",
+              backgroundColor: "rgba(91, 140, 255, 0.12)",
+              borderWidth: 2.5,
+              fill: true,
+              tension: 0.35,
             },
           ],
         },
@@ -1038,10 +1117,12 @@
           },
           scales: {
             x: {
+              grid: { color: "rgba(148,163,194,0.07)" },
+              border: { display: false },
               ticks: {
-                color: "#f7f3ff",
+                color: "#8a93a6",
                 font: {
-                  family: "Montserrat, Arial, sans-serif",
+                  family: "Inter, sans-serif",
                   size: 12,
                   weight: "normal",
                 },
@@ -1049,9 +1130,9 @@
               title: {
                 display: true,
                 text: "",
-                color: "#f7f3ff",
+                color: "#8a93a6",
                 font: {
-                  family: "Montserrat, Arial, sans-serif",
+                  family: "Inter, sans-serif",
                   size: 12,
                   weight: "bold",
                 },
@@ -1059,10 +1140,12 @@
             },
             y: {
               beginAtZero: true,
+              grid: { color: "rgba(148,163,194,0.07)" },
+              border: { display: false },
               ticks: {
-                color: "#f7f3ff",
+                color: "#8a93a6",
                 font: {
-                  family: "Montserrat, Arial, sans-serif",
+                  family: "Inter, sans-serif",
                   size: 12,
                   weight: "normal",
                 },
@@ -1070,9 +1153,9 @@
               title: {
                 display: true,
                 text: "",
-                color: "#f7f3ff",
+                color: "#8a93a6",
                 font: {
-                  family: "Montserrat, Arial, sans-serif",
+                  family: "Inter, sans-serif",
                   size: 12,
                   weight: "bold",
                 },
@@ -1111,7 +1194,8 @@
       // Filter cards in dashboard
       cards.forEach((card) => {
         const title = card.querySelector("h3").textContent.toLowerCase();
-        const match = title.includes(query);
+        const key = (card.dataset.name || "").toLowerCase();
+        const match = title.includes(query) || key.includes(query);
         card.style.display = match ? "flex" : "none";
       });
 
@@ -1175,13 +1259,17 @@
       const card = e.target.closest(".card");
       if (!card) return;
 
+      // move within the card's own group
+      const group = card.parentElement;
       if (card.classList.contains("dimmed")) {
         // undim and set to first element
         card.classList.remove("dimmed");
-        dashboard.insertBefore(card, dashboard.firstChild);
+        card.title = "";
+        group.insertBefore(card, group.firstChild);
       } else {
         card.classList.add("dimmed");
-        dashboard.appendChild(card);
+        card.title = "Frozen: click again to resume updating";
+        group.appendChild(card);
       }
     });
 

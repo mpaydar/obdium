@@ -36,6 +36,8 @@ pub enum SensorNumber {
 pub enum Error {
     #[error("Failed to establish connection with adapter")]
     ConnectionFailed,
+    #[error("Could not reach the Bluetooth adapter: {0}")]
+    BluetoothConnectFailed(String),
     #[error("Attempted to perform a read/write action via serial connection, but no serial connection to adapter is active")]
     NoConnection,
 
@@ -202,10 +204,20 @@ impl OBD {
             return Ok(());
         }
 
-        self.connection = serialport::new(port, baud_rate)
-            .timeout(Duration::from_secs(1))
-            .open()
-            .ok();
+        if crate::bluetooth::is_bluetooth_port(port) {
+            match crate::bluetooth::RfcommPort::open(port) {
+                Ok(bt) => self.connection = Some(Box::new(bt)),
+                Err(err) => {
+                    println!("bluetooth: failed to connect to {port}: {err}");
+                    return Err(Error::BluetoothConnectFailed(err.to_string()));
+                }
+            }
+        } else {
+            self.connection = serialport::new(port, baud_rate)
+                .timeout(Duration::from_secs(1))
+                .open()
+                .ok();
+        }
 
         if self.is_connected() {
             let initialized = self.init();
@@ -258,20 +270,34 @@ impl OBD {
     }
 
     pub fn get_open_serial_ports() -> Vec<(String, u32)> {
-        let ports = match serialport::available_ports() {
-            Ok(p) => p,
+        let mut ports: Vec<String> = match serialport::available_ports() {
+            Ok(p) => p.into_iter().map(|p| p.port_name).collect(),
             Err(err) => {
                 println!("error getting available serial ports: {err}");
-                return Vec::new();
+                Vec::new()
             }
         };
+
+        // Bluetooth adapters bound with `rfcomm bind` have no hardware device
+        // behind them, so the serial port listing can skip them.
+        if let Ok(entries) = std::fs::read_dir("/dev") {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with("rfcomm") {
+                    let path = format!("/dev/{name}");
+                    if !ports.contains(&path) {
+                        ports.push(path);
+                    }
+                }
+            }
+        }
 
         const BAUD_RATES: [u32; 6] = [38400, 9600, 115200, 57600, 230400, 4800];
         let handles: Vec<_> = ports
             .into_iter()
             .map(|port| {
                 std::thread::spawn(move || {
-                    let port_name = port.port_name;
+                    let port_name = port;
                     for baud_rate in BAUD_RATES.iter() {
                         let Ok(mut con) = serialport::new(&port_name, *baud_rate)
                             .timeout(Duration::from_millis(500))
@@ -327,10 +353,17 @@ impl OBD {
             })
             .collect();
 
-        let open_serial_ports: Vec<(String, u32)> = handles
+        let mut open_serial_ports: Vec<(String, u32)> = handles
             .into_iter()
             .filter_map(|h| h.join().ok().flatten())
             .collect();
+
+        // Paired Bluetooth adapters are listed without probing them, so they
+        // show up even before the car's ignition is on. Baud rate does not
+        // apply to Bluetooth and is shown as 0.
+        for adapter in crate::bluetooth::paired_adapters() {
+            open_serial_ports.push((adapter.port_name(), 0));
+        }
 
         println!("Ports: {:?}", open_serial_ports);
         open_serial_ports

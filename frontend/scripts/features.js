@@ -3,6 +3,8 @@ const { save } = window.__TAURI__.dialog;
 const { writeFile } = window.__TAURI__.fs;
 const invoke = window.__TAURI__.invoke;
 import { saveConnectionConfig } from "./settings.js";
+import { renderDtcList } from "./explain/panel.js";
+import { localizeMessage, msg, sensorLabel } from "./i18n.js";
 
 const connectButton = document.getElementById("btn-connect");
 const disconnectButton = document.getElementById("btn-disconnect");
@@ -18,14 +20,13 @@ export function clearDtcs() {
     "Cleared all pending diagnostic trouble codes.",
   );
 
-  if (dtcList.innerHTML.trim() == "") {
+  if (!dtcList.querySelector(".dtc-row")) {
     return;
   }
 
   // clear codes
   emit("clear-dtcs");
-  dtcHeader.textContent = "DIAGNOSTIC TROUBLE CODES (0)";
-  dtcList.innerHTML = ``;
+  renderDtcList([]);
 
   // get permanant codes
   // (codes that remain even after being cleared)
@@ -36,19 +37,9 @@ export async function exportDtcs(autoSave) {
 
   let totalJSON = [];
   let path = "./dtc_log.json";
-  dtcList.childNodes.forEach((dtcRow) => {
-    if (dtcRow.nodeType == 1) {
-      const dtcJSON = {
-        category: dtcRow.querySelector("#dtc-category").textContent.trim(),
-        name: dtcRow.querySelector("#dtc-name").textContent.trim(),
-        location: dtcRow.querySelector("#dtc-location").textContent.trim(),
-        description: dtcRow
-          .querySelector("#dtc-description")
-          .textContent.trim(),
-      };
-
-      totalJSON.push(dtcJSON);
-    }
+  dtcList.querySelectorAll(".dtc-row").forEach((dtcRow) => {
+    const { category, name, location, description } = dtcRow.dataset;
+    totalJSON.push({ category, name, location, description });
   });
 
   if (!autoSave) {
@@ -112,7 +103,8 @@ export async function addGraphDropdownOption(pid, name, unit, equation) {
     if (existingOption) continue;
 
     const pidOption = document.createElement("li");
-    pidOption.textContent = name.toUpperCase();
+    pidOption.textContent = sensorLabel(name).toUpperCase();
+    pidOption.dataset.name = name;
     pidOption.dataset.value = pid;
 
     dropDownMenu.appendChild(pidOption);
@@ -220,14 +212,16 @@ export function removeNotification(el) {
 
 export function addNotification(title, desc) {
   console.log("created notification", title, desc);
-  if (window.hideNotifications) return; 
+  if (window.hideNotifications) return;
+  title = localizeMessage(title);
+  desc = localizeMessage(desc);
 
   const container = document.getElementById("notification-container");
 
   const notification = document.createElement("div");
   notification.className = "notification";
   notification.innerHTML = `
-    <div class="notification-hint">NOTIFICATION</div>
+    <div class="notification-hint">${msg("notification")}</div>
     <button class="notification-close">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
         stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">

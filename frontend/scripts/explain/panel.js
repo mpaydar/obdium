@@ -1,0 +1,267 @@
+// UI for the trouble-code list and the explanation drawer.
+
+import {
+  explain,
+  summarize,
+  uiString,
+  LOCALES,
+  LANGUAGE_ORDER,
+  MODES,
+} from "./engine.js";
+import { aiTakeHTML, bindAiTake } from "../ai/dtc.js";
+
+const PREFS_KEY = "explainPrefs";
+
+const prefs = (() => {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREFS_KEY)) || {};
+    return {
+      lang: LOCALES[p.lang] ? p.lang : "en",
+      mode: MODES.includes(p.mode) ? p.mode : "enthusiast",
+    };
+  } catch {
+    return { lang: "en", mode: "enthusiast" };
+  }
+})();
+
+function savePrefs() {
+  localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+}
+
+const esc = (s) =>
+  String(s ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
+
+let currentCodes = [];
+let openCode = null;
+
+// ---------- Drawer ----------
+
+const drawer = document.createElement("aside");
+drawer.className = "explain-drawer";
+drawer.setAttribute("aria-hidden", "true");
+const scrim = document.createElement("div");
+scrim.className = "explain-scrim";
+document.body.append(scrim, drawer);
+
+scrim.addEventListener("click", closeExplanation);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && drawer.classList.contains("open")) closeExplanation();
+});
+
+function controlsHTML() {
+  const langs = LANGUAGE_ORDER.map(
+    (l) =>
+      `<button class="lang-pill ${l === prefs.lang ? "active" : ""}" data-lang="${l}" title="${esc(LOCALES[l].meta.name)}">${esc(LOCALES[l].meta.native)}</button>`,
+  ).join("");
+  const modes = MODES.map(
+    (m) => `
+      <button class="mode-btn ${m === prefs.mode ? "active" : ""}" data-mode="${m}">
+        <span class="mode-icon">${m === "mechanic" ? ICONS.wrench : ICONS.car}</span>
+        <span class="mode-text">
+          <span class="mode-name">${esc(uiString(prefs.lang, m === "mechanic" ? "modeMechanic" : "modeEnthusiast"))}</span>
+          <span class="mode-hint">${esc(uiString(prefs.lang, m === "mechanic" ? "modeMechanicHint" : "modeEnthusiastHint"))}</span>
+        </span>
+      </button>`,
+  ).join("");
+  return `
+    <div class="explain-controls">
+      <div class="control-label">${esc(uiString(prefs.lang, "audience"))}</div>
+      <div class="mode-switch">${modes}</div>
+      <div class="control-label">${esc(uiString(prefs.lang, "language"))}</div>
+      <div class="lang-switch">${langs}</div>
+    </div>`;
+}
+
+function sectionHTML(s) {
+  const body = Array.isArray(s.body) ? s.body : [s.body];
+  let inner;
+  if (s.kind === "list") {
+    inner = `<ul class="x-list">${body.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>`;
+  } else if (s.kind === "steps") {
+    inner = `<ol class="x-steps">${body.map((b) => `<li>${esc(b)}</li>`).join("")}</ol>`;
+  } else {
+    inner = `<p>${esc(body.join(" "))}</p>`;
+  }
+  return `<section class="x-section x-${s.kind}"><h4>${esc(s.title)}</h4>${inner}</section>`;
+}
+
+function renderDrawer() {
+  const dtc = currentCodes.find((c) => c.name === openCode);
+  if (!dtc) return;
+  const x = explain(dtc, prefs.lang, prefs.mode);
+
+  drawer.setAttribute("dir", x.dir);
+  drawer.style.setProperty("--dsev", `var(--${x.severity})`);
+  drawer.style.setProperty("--hsev", `var(--${x.severity})`);
+  drawer.setAttribute("lang", x.lang);
+  drawer.innerHTML = `
+    <header class="explain-head">
+      <div class="explain-head-top">
+        <span class="code-chip sev-${x.severity}">${esc(x.code)}</span>
+        <span class="badge sev-${x.severity}"><i></i>${esc(uiString(prefs.lang, "severity"))}: ${esc(x.severityLabel)}</span>
+        <span class="badge status ${dtc.permanant ? "permanent" : ""}">${esc(x.statusLabel)}</span>
+        <button class="icon-btn explain-close" title="${esc(uiString(prefs.lang, "close"))}">${ICONS.close}</button>
+      </div>
+      <h2>${esc(x.title)}</h2>
+      <div class="explain-fault">${esc(x.faultLabel)}</div>
+      <div class="official" dir="ltr" lang="en">
+        <span>${esc(uiString(prefs.lang, "officialDescription"))}</span>
+        ${esc(x.officialDescription)}
+      </div>
+    </header>
+    ${controlsHTML()}
+    <div class="explain-body" data-mode="${x.mode}">
+      ${
+        x.mode === "mechanic"
+          ? `<dl class="facts">${x.facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`
+          : ""
+      }
+      ${aiTakeHTML(dtc, x.lang, x.mode)}
+      ${x.sections.map(sectionHTML).join("")}
+      <p class="disclaimer">${esc(uiString(prefs.lang, "disclaimer"))}</p>
+    </div>`;
+
+  bindAiTake(drawer, dtc, currentCodes, x.lang, x.mode);
+  drawer.querySelector(".explain-close").addEventListener("click", closeExplanation);
+  drawer.querySelectorAll(".mode-btn").forEach((b) =>
+    b.addEventListener("click", () => {
+      prefs.mode = b.dataset.mode;
+      savePrefs();
+      renderDrawer();
+    }),
+  );
+  drawer.querySelectorAll("[data-lang]").forEach((b) =>
+    b.addEventListener("click", () => setExplainLanguage(b.dataset.lang)),
+  );
+}
+
+export function openExplanation(code) {
+  openCode = code;
+  renderDrawer();
+  drawer.classList.add("open");
+  scrim.classList.add("open");
+  drawer.setAttribute("aria-hidden", "false");
+  drawer.scrollTop = 0;
+}
+
+export function closeExplanation() {
+  drawer.classList.remove("open");
+  scrim.classList.remove("open");
+  drawer.setAttribute("aria-hidden", "true");
+  openCode = null;
+}
+
+// ---------- List ----------
+
+const CATEGORY_NAMES = { P: "Powertrain", C: "Chassis", B: "Body", U: "Network" };
+
+export function renderDtcList(codes) {
+  currentCodes = Array.isArray(codes) ? codes : [];
+  const list = document.getElementById("dtc-list");
+  const header = document.getElementById("dtc-header");
+  if (!list) return;
+
+  const lang = prefs.lang;
+  header.textContent = uiString(lang, "screenTitle");
+  const screen = document.getElementById("view-dtcs");
+  const sub = screen?.querySelector(".connection-details");
+  if (sub) sub.textContent = uiString(lang, "screenSubtitle");
+  const setLabel = (id, key) => {
+    const el = document.querySelector(`#${id} > span`) || document.getElementById(id);
+    if (el) el.textContent = uiString(lang, key);
+  };
+  setLabel("dtc-scan-button", "scan");
+  setLabel("dtc-clear-button", "clear");
+  setLabel("dtc-log-file", "export");
+  screen?.setAttribute("dir", LOCALES[lang].meta.dir);
+  const counter = document.getElementById("dtc-count");
+  if (counter) {
+    counter.textContent =
+      currentCodes.length === 1
+        ? uiString(lang, "codeFound")
+        : uiString(lang, "codesFound", { n: currentCodes.length });
+  }
+
+  list.innerHTML = "";
+
+  if (!currentCodes.length) {
+    list.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">${ICONS.shield}</div>
+        <h3>${esc(uiString(lang, "emptyTitle"))}</h3>
+        <p>${esc(uiString(lang, "emptyBody"))}</p>
+      </div>`;
+    return;
+  }
+
+  const rows = currentCodes
+    .map((dtc) => ({ dtc, s: summarize(dtc, lang) }))
+    .sort((a, b) => b.s.severityRank - a.s.severityRank);
+
+  for (const { dtc, s } of rows) {
+    const row = document.createElement("div");
+    row.className = `dtc-row sev-${s.severity}`;
+    // Data used by the JSON export.
+    row.dataset.category = dtc.category ?? dtc.name?.[0] ?? "";
+    row.dataset.name = dtc.name;
+    row.dataset.location = dtc.location ?? CATEGORY_NAMES[dtc.name?.[0]] ?? "";
+    row.dataset.description =
+      dtc.description + (dtc.permanant ? " [PERMANANT CODE]" : " [PENDING CODE]");
+
+    row.innerHTML = `
+      <div class="dtc-code">
+        <span class="dtc-letter">${esc(row.dataset.category)}</span>
+        <span class="dtc-name">${esc(dtc.name)}</span>
+      </div>
+      <div class="dtc-main">
+        <div class="dtc-title">${esc(s.title)} <span class="dtc-fault">· ${esc(s.faultLabel)}</span></div>
+        <div class="dtc-desc" dir="ltr">${esc(dtc.description)}</div>
+      </div>
+      <div class="dtc-meta">
+        <span class="badge sev-${s.severity}"><i></i>${esc(s.severityLabel)}</span>
+        <span class="badge status ${dtc.permanant ? "permanent" : ""}">${esc(uiString(lang, dtc.permanant ? "permanent" : "stored"))}</span>
+      </div>
+      <button class="btn primary dtc-explain">${ICONS.sparkle}<span>${esc(uiString(lang, "explain"))}</span></button>`;
+
+    row.addEventListener("click", () => openExplanation(dtc.name));
+    list.appendChild(row);
+  }
+
+  if (openCode) renderDrawer();
+}
+
+export function setExplainLanguage(lang) {
+  if (!LOCALES[lang]) return;
+  prefs.lang = lang;
+  savePrefs();
+  renderDtcList(currentCodes);
+  if (openCode) renderDrawer();
+  window.dispatchEvent(new CustomEvent("obdium-language", { detail: lang }));
+}
+
+export function getExplainLanguage() {
+  return prefs.lang;
+}
+
+export function getExplainMode() {
+  return prefs.mode;
+}
+
+/** The trouble codes from the last scan (used by the AI mechanic). */
+export function getCurrentCodes() {
+  return currentCodes;
+}
+
+const ICONS = {
+  close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+  wrench: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>`,
+  car: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>`,
+  sparkle: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>`,
+  shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>`,
+};
+
+// Apply the saved language to the list screen on startup.
+renderDtcList([]);

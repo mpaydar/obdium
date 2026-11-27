@@ -10,6 +10,9 @@ import {
   saveConnectionConfig,
   updateUnitConversionDropdowns,
 } from "./settings.js";
+import { renderDtcList } from "./explain/panel.js";
+import { sensorLabel, renderConnectionLabels } from "./i18n.js";
+import { placeCard, findCard, refreshDashboardNote } from "./dashboard.js";
 
 const connectionLabel = document.getElementById("connection-label");
 const connectionIcon = document.getElementById("connection-icon");
@@ -20,21 +23,18 @@ const disconnectButton = document.getElementById("btn-disconnect");
 const demoStatus = document.getElementById("demo-status");
 
 listen("update-card", (event) => {
-  const cards = document.querySelectorAll(".card");
-  const exists = Array.from(cards).some((card) => {
-    return card.textContent.includes(event.payload.name);
-  });
-
   if (window.obdViewPaused) return;
 
-  // create card if it doesnt exist
-  if (!exists) {
-    const container = document.querySelector(".grid");
-    if (!container) return;
+  const { name, unit, value } = event.payload;
+  const noData = unit.toLowerCase() === "no data";
+  const valueText = noData ? "N/A " : value.toString() + " ";
+  const unitText = noData ? "" : unit;
 
-    // create the card
-    // has a header, value, and then unit
-    const card = document.createElement("div");
+  let card = findCard(name);
+
+  // create the card if it doesn't exist: a header, then value and unit
+  if (!card) {
+    card = document.createElement("div");
     const h3 = document.createElement("h3");
     const valueDiv = document.createElement("div");
     const unitSpan = document.createElement("span");
@@ -43,70 +43,39 @@ listen("update-card", (event) => {
     valueDiv.className = "value";
     unitSpan.className = "unit";
 
-    h3.textContent = event.payload.name;
-    unitSpan.textContent =
-      event.payload.unit.toLowerCase() === "no data" ? "" : event.payload.unit;
+    // English name stays the key; the visible label is localized.
+    card.dataset.name = name;
+    h3.textContent = sensorLabel(name);
+    unitSpan.textContent = unitText;
 
-    // if the unit is no data meaning that scalar has 'no data'
-    // (see backend docs), then display 'N/A' for value
-    const valueText =
-      event.payload.unit.toLowerCase() === "no data"
-        ? "N/A"
-        : event.payload.value.toString();
-
-    // add value and unit to one div to align horizontally
-    valueDiv.appendChild(document.createTextNode(valueText + " "));
+    valueDiv.appendChild(document.createTextNode(valueText));
     valueDiv.appendChild(unitSpan);
-
-    // append elements to card
     card.appendChild(h3);
     card.appendChild(valueDiv);
 
-    container.appendChild(card);
-
+    placeCard(card, !noData);
     return;
   }
 
-  cards.forEach((card) => {
-    // Don't update card data.
-    if (card.classList.contains("dimmed")) {
-      return;
-    }
+  // Don't update card data.
+  if (card.classList.contains("dimmed")) {
+    return;
+  }
 
-    const h3 = card.querySelector("h3");
-    if (!h3) return;
+  const valueElem = card.querySelector(".value");
+  const textNode = valueElem
+    ? Array.from(valueElem.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)
+    : null;
+  if (textNode) {
+    textNode.textContent = valueText;
+    valueElem.querySelector(".unit").textContent = unitText;
+  }
 
-    const title = h3.textContent?.toLowerCase();
-    if (title == event.payload.name.toLowerCase()) {
-      const valueElem = card.querySelector(".value");
-
-      if (valueElem) {
-        const textNode = Array.from(valueElem.childNodes).find(
-          (node) => node.nodeType === Node.TEXT_NODE,
-        );
-
-        if (textNode) {
-          textNode.textContent =
-            event.payload.unit.toLowerCase() === "no data"
-              ? "N/A "
-              : event.payload.value.toString() + " ";
-
-          const unitElem = valueElem.querySelector(".unit");
-          unitElem.textContent =
-            event.payload.unit.toLowerCase() === "no data"
-              ? ""
-              : event.payload.unit;
-        }
-      }
-    }
-  });
+  // a sensor can start or stop answering; move it between sections
+  placeCard(card, !noData);
 
   // update any graphs that might be using this
-  emit("update-graphs", {
-    name: event.payload.name,
-    value: event.payload.value,
-    unit: event.payload.unit,
-  });
+  emit("update-graphs", { name, value, unit });
 });
 
 listen("vehicle-details", (event) => {
@@ -139,10 +108,9 @@ listen("connection-status", async (event) => {
     const baudRate = event.payload.baudRate;
     const protocol = event.payload.protocol;
 
-    connectionLabel.textContent =
-      "ELM327 CONNECTED VIA " + serialPort.toUpperCase();
-    status.textContent =
-      "CONNECTED THROUGH SERIAL PORT " + serialPort.toUpperCase();
+    window.connectionPort = serialPort.toUpperCase();
+    renderConnectionLabels();
+    refreshDashboardNote();
     connectionIcon.src = "/assets/icons/connected.png";
     window.connected = true;
 
@@ -197,8 +165,9 @@ listen("connection-status", async (event) => {
   } else {
     if (!window.connected) return;
 
-    connectionLabel.textContent = "ELM327 NOT CONNECTED";
-    status.textContent = "NO CONNECTION ESTABLISHED";
+    window.connectionPort = null;
+    renderConnectionLabels();
+    refreshDashboardNote();
     connectionIcon.src = "/assets/icons/not-connected.png";
     window.connected = false;
     recordResponses.disabled = true;
@@ -224,7 +193,7 @@ listen("update-pids", (event) => {
         <div class="pid-container" ${!pidInfo.supported ? 'style="opacity: 0.15"' : ""} >
             <div class="info-row">
             <button class="arrow-icon"><img src="/assets/icons/arrow-icon.png"></button>
-            <span class="name">${pidInfo.supported ? "[SUPPORTED]" : "[UNSUPPORTED]"}  ${pidInfo.pidName.toUpperCase()}</span>
+            <span class="name" data-prefix="${pidInfo.supported ? "[SUPPORTED]" : "[UNSUPPORTED]"}" data-name="${pidInfo.pidName}">${pidInfo.supported ? "[SUPPORTED]" : "[UNSUPPORTED]"}  ${sensorLabel(pidInfo.pidName).toUpperCase()}</span>
             </div>
             <div class="pid-details" style="display: none; height: 0;">
             <div class="pid-data-columns">
@@ -268,64 +237,21 @@ listen("update-pids", (event) => {
 
   // Increment results counter
   const header = document.getElementById("pid-list-header");
-  if (header.textContent != "VIEW PIDS (" + pidList.children.length + ")") {
+  if (header.textContent != "Parameters (" + pidList.children.length + ")") {
     addNotification("PID INDEX", "Updated list of supported parameter ID's.");
   }
 
-  header.textContent = "VIEW PIDS (" + pidList.children.length + ")";
+  header.textContent = "Parameters (" + pidList.children.length + ")";
 });
 
 const dtcList = document.getElementById("dtc-list");
 const dtcHeader = document.getElementById("dtc-header");
 
 listen("update-dtcs", (event) => {
-  const dtcs = event.payload;
-  if (!dtcs) {
-    dtcHeader.textContent = "DIAGNOSTIC TROUBLE CODES (0)";
-    return;
-  }
+  const dtcs = event.payload || [];
+  renderDtcList(dtcs);
 
-  dtcHeader.textContent = "DIAGNOSTIC TROUBLE CODES (" + dtcs.length + ")";
-
-  // clear dtc list
-  dtcList.innerHTML = ``;
-
-  for (const troubleCode of dtcs) {
-    const description = troubleCode.permanant
-      ? troubleCode.description + " [PERMANANT CODE]"
-      : troubleCode.description + " [PENDING CODE]";
-
-    let dtcRow = document.createElement("div");
-    dtcRow.className = "info-row";
-    dtcRow.style = "height: 60px; position: relative;";
-    dtcRow.innerHTML = `
-          <div class="category" id="dtc-category" style="font-size: 40px; font-weight: 900; margin-left: 6px; min-width: 70px; text-align: center; display: inline-block;">
-              ${troubleCode.category}
-          </div>
-          <div class="name" style="display: inline-block; vertical-align: top;">
-              <span class="name" id="dtc-name" style="font-size: 25px; font-weight: 700;">${troubleCode.name}</span>
-              <div class="name" id="dtc-location" style="color: #BDBDBD; font-size: 15px; margin-top: -5px; font-weight: 600;">
-              ${troubleCode.location}
-              </div>
-          </div>
-          
-          <svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"
-              style="margin-left: 190px; position: absolute; top: 50%; transform: translateY(-50%);">
-              <path d="M5 12h14" />
-              <path d="m12 5 7 7-7 7" />
-          </svg>
-          
-          <div class="name" id="dtc-description"
-              style="position: absolute; color: #BDBDBD; left: 240px; top: 0; bottom: 0; max-width: 600px; overflow-wrap: break-word; display: flex; align-items: center; height: 100%;">
-              ${description}
-          </div>
-          `;
-
-    dtcList.appendChild(dtcRow);
-  }
-
-  if (window.autoSaveCodes) {
+  if (dtcs.length && window.autoSaveCodes) {
     exportDtcs(true);
   }
 });
@@ -357,6 +283,7 @@ listen("update-serial-ports", (event) => {
     const portOption = document.createElement("li");
     portOption.textContent = port;
     portOption.dataset.value = port;
+    if (port.toUpperCase().startsWith("BLUETOOTH")) portOption.classList.add("bt-port");
     serialPortMenu.appendChild(portOption);
 
     portOption.addEventListener("click", () => {

@@ -16,6 +16,7 @@ import {
 } from "./features.js";
 
 import { saveUnitPreference } from "./settings.js";
+import { t, msg } from "./i18n.js";
 
 // ELM connection
 // Changes when connection-status is fired
@@ -89,11 +90,7 @@ function handleDropdown(dropdown, toggleName, menuName) {
 clearObdButton.addEventListener("click", clearObdView);
 pauseObdButton.addEventListener("click", () => {
   window.obdViewPaused = !window.obdViewPaused;
-  if (obdViewPaused) {
-    pauseObdButton.textContent = "RESUME";
-  } else {
-    pauseObdButton.textContent = "PAUSE";
-  }
+  pauseObdButton.textContent = window.obdViewPaused ? msg("resume") : t("pause");
 });
 
 dropdowns.forEach((dropdown) => {

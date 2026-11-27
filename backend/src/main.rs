@@ -1,11 +1,13 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod bridge;
 mod stats;
 
 use bridge::events::{
-    do_send_connection_status, listen_connect_elm, listen_decode_vin, listen_send_ports,
+    do_send_connection_status, listen_bluetooth, listen_connect_elm, listen_decode_vin,
+    listen_send_ports,
 };
 use obdium::{
     vin::{vpic_db_path, APP_DATA_DIR},
@@ -44,47 +46,67 @@ use xz2::read::XzDecoder;
 fn try_load_vpic_database(
     window: &Arc<WebviewWindow>,
     db_path: PathBuf,
-    xz_path: PathBuf,
+    xz_candidates: Vec<PathBuf>,
 ) -> Result<(), Error> {
     const EXPECTED_VPIC_SQLITE_FILE_SIZE_BYTES: u64 = 1453146112;
 
-    if let Ok(vpic_sqlite) = File::open(&db_path) {
-        // vpic sqlite file exists. verify the size
-        if let Ok(metadata) = vpic_sqlite.metadata() {
-            if metadata.len() == EXPECTED_VPIC_SQLITE_FILE_SIZE_BYTES {
-                println!("[LOAD_VPIC_DATABASE] `vpic.sqlite` already loaded.");
-                return Ok(());
-            }
+    if let Ok(metadata) = std::fs::metadata(&db_path) {
+        if metadata.len() == EXPECTED_VPIC_SQLITE_FILE_SIZE_BYTES {
+            println!("[LOAD_VPIC_DATABASE] `vpic.sqlite` already loaded.");
+            return Ok(());
         }
     }
 
+    // The packaged app keeps the archive in its resource folder; a build run
+    // straight from the source tree keeps it in backend/data.
+    let Some(xz_path) = xz_candidates.into_iter().find(|p| p.is_file()) else {
+        println!("[LOAD_VPIC_DATABASE] `vpic.sqlite.xz` not found; VIN decoding unavailable.");
+        let _ = window.emit("display-notification", FrontendNotification {
+            title: "VIN Decoder Database",
+            description: "The VIN database file (vpic.sqlite.xz) is missing, so VIN decoding is unavailable."
+        });
+        return Ok(());
+    };
+
     println!(
-        "[LOAD_VPIC_DATABASE] Loading `vpic.sqlite` - decompressing data from `vpic.sqlite.xz"
+        "[LOAD_VPIC_DATABASE] Loading `vpic.sqlite` - decompressing data from {}",
+        xz_path.display()
     );
     let _ = window.emit("display-notification", FrontendNotification {
         title: "VIN Decoder Database",
-        description: "Loading local VIN (VPIC) database (SQLite) for the first and only time - please wait before using the VIN decoder."
+        description: "Unpacking the VIN database (1.4 GB) for the first and only time. This takes a few minutes; the rest of the app works meanwhile."
     });
 
-    // io files
-    let input = File::open(xz_path)?;
-    let output = File::create(db_path)?;
+    // Write to a temporary file and rename at the end, so an interrupted
+    // run never leaves a half-written database behind.
+    let part_path = db_path.with_extension("sqlite.part");
+    let result = (|| -> Result<u64, Error> {
+        let input = File::open(&xz_path)?;
+        let output = File::create(&part_path)?;
+        let mut decompressor = XzDecoder::new(BufReader::new(input));
+        let mut writer = BufWriter::new(output);
+        let written = copy(&mut decompressor, &mut writer)?;
+        writer.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        Ok(written)
+    })();
 
-    let reader = BufReader::new(input);
-    let mut writer = BufWriter::new(output);
-
-    let mut decompressor = XzDecoder::new(reader);
-    if copy(&mut decompressor, &mut writer).is_ok() {
-        println!("[LOAD_VPIC_DATABASE] Successfully decompressed and loaded `vpic.sqlite.xz` into `vpic.sqlite`");
-        let _ = window.emit("display-notification", FrontendNotification {
-            title: "VIN Decoder Database",
-            description: "Successfully loaded local VIN (VPIC) database - you may now decode VINs as expected."
-        });
-    } else {
-        let _ = window.emit("display-notification", FrontendNotification {
-            title: "VIN Deocder Database",
-            description: "Failed loading database for the first time - VIN decoding may not function properly. Try restarting the app or opening a issue on the GitHub (github.com/provrb/obdium/issues/."
-        });
+    match result {
+        Ok(written) if written == EXPECTED_VPIC_SQLITE_FILE_SIZE_BYTES => {
+            std::fs::rename(&part_path, &db_path)?;
+            println!("[LOAD_VPIC_DATABASE] Successfully decompressed and loaded `vpic.sqlite.xz` into `vpic.sqlite`");
+            let _ = window.emit("display-notification", FrontendNotification {
+                title: "VIN Decoder Database",
+                description: "VIN database ready - you can now decode VINs."
+            });
+        }
+        other => {
+            let _ = std::fs::remove_file(&part_path);
+            println!("[LOAD_VPIC_DATABASE] failed: {other:?}");
+            let _ = window.emit("display-notification", FrontendNotification {
+                title: "VIN Decoder Database",
+                description: "Unpacking the VIN database failed - VIN decoding may not work. Restart the app to try again."
+            });
+        }
     }
 
     Ok(())
@@ -109,12 +131,12 @@ fn connect_obd(window: &WebviewWindow, port: String, baud_rate: u32, protocol: u
             let band = obd.serial_port_baud_rate().unwrap_or_default();
             let port = obd.serial_port_name().unwrap_or_default();
 
-            do_send_connection_status(
-                window,
-                &obd,
-                format!("Connected to port {port} on {band} baud"),
-                true,
-            );
+            let message = if obdium::bluetooth::is_bluetooth_port(&port) {
+                format!("Connected to {port}")
+            } else {
+                format!("Connected to port {port} on {band} baud")
+            };
+            do_send_connection_status(window, &obd, message, true);
 
             Some(obd)
         }
@@ -145,10 +167,22 @@ fn main() {
             APP_DATA_DIR.get_or_init(|| app_data_dir.clone());
             std::fs::create_dir_all(&app_data_dir)?;
             let db_path = vpic_db_path().unwrap();
-            let xz_path = app
+            let mut xz_candidates: Vec<PathBuf> = Vec::new();
+            if let Ok(p) = app
                 .path()
                 .resolve("data/vpic.sqlite.xz", tauri::path::BaseDirectory::Resource)
-                .unwrap();
+            {
+                xz_candidates.push(p);
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    xz_candidates.push(dir.join("data/vpic.sqlite.xz"));
+                    // target/release/obdium -> backend/data
+                    xz_candidates.push(dir.join("../../data/vpic.sqlite.xz"));
+                }
+            }
+            xz_candidates.push(PathBuf::from("data/vpic.sqlite.xz"));
+            xz_candidates.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data/vpic.sqlite.xz")));
 
             spawn(async move {
                 // Detect when the frontend is loaded
@@ -167,11 +201,17 @@ fn main() {
                 listen_send_ports(&window_arc);
                 listen_track_custom_pid(&window_arc);
                 listen_connect_elm(&window_arc);
+                listen_bluetooth(&window_arc);
+                ai::listen_ai(&window_arc);
 
                 sleep(Duration::from_secs(1));
 
-                // load vpic database
-                let _ = try_load_vpic_database(&window_arc, db_path, xz_path);
+                // load vpic database on its own thread: unpacking takes
+                // minutes and must not tie up the async runtime
+                let window_vpic = Arc::clone(&window_arc);
+                std::thread::spawn(move || {
+                    let _ = try_load_vpic_database(&window_vpic, db_path, xz_candidates);
+                });
             });
 
             Ok(())

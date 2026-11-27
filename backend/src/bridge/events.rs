@@ -526,3 +526,107 @@ pub fn do_send_connection_status(
     println!("connection status: {conn_status:?}");
     let _ = window.emit("connection-status", conn_status);
 }
+
+#[derive(serde::Deserialize)]
+struct BtAddressPayload {
+    address: String,
+}
+
+#[derive(serde::Deserialize)]
+struct BtPowerPayload {
+    on: bool,
+}
+
+#[derive(serde::Serialize, Clone)]
+struct BtResult {
+    action: &'static str,
+    ok: bool,
+    address: String,
+    message: String,
+}
+
+static BT_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Run a Bluetooth job off the event thread, one at a time, then send a
+/// fresh status so the panel redraws.
+fn bt_job(
+    window: &Arc<WebviewWindow>,
+    action: &'static str,
+    address: String,
+    job: impl FnOnce(&Arc<WebviewWindow>) -> Result<String, String> + Send + 'static,
+) {
+    if BT_BUSY.swap(true, Ordering::SeqCst) {
+        let _ = window.emit(
+            "bt-result",
+            BtResult { action, ok: false, address, message: "Bluetooth is busy with another task. Try again in a moment.".into() },
+        );
+        return;
+    }
+    let window = Arc::clone(window);
+    std::thread::spawn(move || {
+        let result = job(&window);
+        BT_BUSY.store(false, Ordering::SeqCst);
+        let (ok, message) = match result {
+            Ok(m) => (true, m),
+            Err(m) => (false, m),
+        };
+        let _ = window.emit("bt-result", BtResult { action, ok, address, message });
+        let _ = window.emit("bt-status", obdium::bluetooth::status());
+    });
+}
+
+pub fn listen_bluetooth(window: &Arc<WebviewWindow>) {
+    let w = Arc::clone(window);
+    window.listen("bt-get-status", move |_| {
+        let w = Arc::clone(&w);
+        std::thread::spawn(move || {
+            let _ = w.emit("bt-status", obdium::bluetooth::status());
+        });
+    });
+
+    let w = Arc::clone(window);
+    window.listen("bt-power", move |event| {
+        let Ok(p) = serde_json::from_str::<BtPowerPayload>(event.payload()) else { return };
+        bt_job(&w, "power", String::new(), move |_| {
+            obdium::bluetooth::set_powered(p.on)?;
+            std::thread::sleep(Duration::from_millis(800));
+            Ok(if p.on { "Bluetooth is on.".into() } else { "Bluetooth is off.".into() })
+        });
+    });
+
+    let w = Arc::clone(window);
+    window.listen("bt-scan", move |_| {
+        bt_job(&w, "scan", String::new(), |win| {
+            let win = Arc::clone(win);
+            let devices = obdium::bluetooth::scan(15, |devices| {
+                let _ = win.emit("bt-scan-progress", devices);
+            })?;
+            let found = devices.iter().filter(|d| d.likely_obd && !d.paired).count();
+            Ok(match found {
+                0 => "Search finished. No new OBD adapter found.".into(),
+                1 => "Search finished. Found 1 OBD adapter.".into(),
+                n => format!("Search finished. Found {n} OBD adapters."),
+            })
+        });
+    });
+
+    let w = Arc::clone(window);
+    window.listen("bt-pair", move |event| {
+        let Ok(p) = serde_json::from_str::<BtAddressPayload>(event.payload()) else { return };
+        let address = p.address.clone();
+        bt_job(&w, "pair", address, move |_| {
+            obdium::bluetooth::pair(&p.address)?;
+            Ok("Paired. It now appears in the port list.".into())
+        });
+    });
+
+    let w = Arc::clone(window);
+    window.listen("bt-forget", move |event| {
+        let Ok(p) = serde_json::from_str::<BtAddressPayload>(event.payload()) else { return };
+        let address = p.address.clone();
+        bt_job(&w, "forget", address, move |_| {
+            obdium::bluetooth::forget(&p.address)?;
+            Ok("Removed.".into())
+        });
+    });
+}
