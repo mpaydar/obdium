@@ -12,6 +12,7 @@ use crate::bridge::{
     USER_COMMAND_LISTENER,
 };
 use crate::{connect_obd, track_data, OBD};
+use obdium::diagnostics::TroubleCode;
 use obdium::dicts::PID_INFOS;
 use obdium::scalar::UnitPreferences;
 use obdium::vin::VIN;
@@ -359,6 +360,38 @@ pub fn listen_send_dtcs(window: &Arc<WebviewWindow>, obd: &Arc<Mutex<OBD>>) {
             .collect();
 
         let _ = window_arc.emit("update-dtcs", serialized);
+    });
+
+    // Look up descriptions for codes typed in by hand (for example read
+    // with another scan tool), used by the repair planner.
+    let window_arc = Arc::clone(window);
+    window.listen("describe-dtcs", move |event| {
+        let codes: Vec<String> = serde_json::from_str(event.payload()).unwrap_or_default();
+        let described: Vec<Dtc> = codes
+            .into_iter()
+            .map(|c| c.trim().to_uppercase())
+            .filter(|c| c.len() == 5 && c.is_ascii())
+            .take(12)
+            .map(|c| {
+                let letter = c.chars().next().unwrap_or('P');
+                let location = match letter {
+                    'P' => "Powertrain",
+                    'C' => "Chassis",
+                    'B' => "Body",
+                    'U' => "Network",
+                    _ => "Unknown",
+                };
+                let dtc = TroubleCode::new(Default::default(), c, false);
+                Dtc {
+                    name: dtc.dtc,
+                    category: letter.to_string(),
+                    description: dtc.description,
+                    permanant: false,
+                    location: location.to_string(),
+                }
+            })
+            .collect();
+        let _ = window_arc.emit("dtc-descriptions", described);
     });
 }
 

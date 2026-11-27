@@ -103,6 +103,7 @@ function renderDrawer() {
         <span class="code-chip sev-${x.severity}">${esc(x.code)}</span>
         <span class="badge sev-${x.severity}"><i></i>${esc(uiString(prefs.lang, "severity"))}: ${esc(x.severityLabel)}</span>
         <span class="badge status ${dtc.permanant ? "permanent" : ""}">${esc(x.statusLabel)}</span>
+        <button class="btn primary explain-plan">${ICONS.wrench}<span>${esc(planLabel())}</span></button>
         <button class="icon-btn explain-close" title="${esc(uiString(prefs.lang, "close"))}">${ICONS.close}</button>
       </div>
       <h2>${esc(x.title)}</h2>
@@ -126,6 +127,10 @@ function renderDrawer() {
 
   bindAiTake(drawer, dtc, currentCodes, x.lang, x.mode);
   drawer.querySelector(".explain-close").addEventListener("click", closeExplanation);
+  drawer.querySelector(".explain-plan").addEventListener("click", () => {
+    closeExplanation();
+    window.openRepairPlanner?.(dtc.name);
+  });
   drawer.querySelectorAll(".mode-btn").forEach((b) =>
     b.addEventListener("click", () => {
       prefs.mode = b.dataset.mode;
@@ -160,6 +165,7 @@ const CATEGORY_NAMES = { P: "Powertrain", C: "Chassis", B: "Body", U: "Network" 
 
 export function renderDtcList(codes) {
   currentCodes = Array.isArray(codes) ? codes : [];
+  window.dispatchEvent(new CustomEvent("obdium-codes", { detail: currentCodes }));
   const list = document.getElementById("dtc-list");
   const header = document.getElementById("dtc-header");
   if (!list) return;
@@ -253,6 +259,12 @@ export function getExplainMode() {
 /** The trouble codes from the last scan (used by the AI mechanic). */
 export function getCurrentCodes() {
   return currentCodes;
+}
+
+// Label for the "open repair plan" button (kept here to avoid an import cycle).
+const PLAN_LABEL = { en: "Repair plan", es: "Plan de reparación", fa: "برنامه تعمیر", zh: "维修计划", ru: "План ремонта" };
+function planLabel() {
+  return PLAN_LABEL[prefs.lang] || PLAN_LABEL.en;
 }
 
 const ICONS = {

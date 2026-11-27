@@ -9,7 +9,9 @@
 //! Frontend → backend events:
 //!   ai-get-status {start}         check the engine (and start it if asked)
 //!   ai-warmup                     load the model into memory ahead of time
-//!   ai-ask {id, messages, ...}    ask a question (cancels the one running)
+//!   ai-ask {id, messages, max_tokens?, temperature?, format?}
+//!                                 ask a question (cancels the one running);
+//!                                 `format` is a JSON schema for structured output
 //!   ai-cancel                     stop the running answer
 //! Backend → frontend events:
 //!   ai-status, ai-token {id, text}, ai-done {id, ok, cancelled, error, ...}
@@ -78,6 +80,10 @@ struct AskPayload {
     max_tokens: Option<u32>,
     #[serde(default)]
     temperature: Option<f32>,
+    /// Optional JSON schema (or "json") passed to Ollama's structured
+    /// output, so the model's answer can be parsed by the repair planner.
+    #[serde(default)]
+    format: Option<Value>,
 }
 
 #[derive(Serialize, Clone)]
@@ -398,6 +404,9 @@ fn run_ask(window: &WebviewWindow, ask: AskPayload) {
     });
     if wants_no_think(&model) {
         body["think"] = json!(false);
+    }
+    if let Some(format) = ask.format.clone().filter(|f| !f.is_null()) {
+        body["format"] = format;
     }
 
     // Loading the model and reading a long prompt can take a minute or

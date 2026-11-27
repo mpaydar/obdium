@@ -48,13 +48,14 @@ export function warmUp() {
 
 /**
  * Ask the model. Only one answer runs at a time: a new question stops the
- * previous one (its onDone receives cancelled: true).
+ * previous one (its onDone receives cancelled: true). `format` is an
+ * optional JSON schema: the answer is then JSON matching it.
  * @returns {number} request id
  */
-export function ask(messages, { maxTokens = 350, temperature = 0.3, onToken, onDone } = {}) {
+export function ask(messages, { maxTokens = 350, temperature = 0.3, format = null, onToken, onDone } = {}) {
   const id = ++nextId;
   pending.set(id, { onToken, onDone });
-  emit("ai-ask", { id, messages, max_tokens: maxTokens, temperature });
+  emit("ai-ask", { id, messages, max_tokens: maxTokens, temperature, format });
   return id;
 }
 
